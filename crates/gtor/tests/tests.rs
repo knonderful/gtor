@@ -150,10 +150,11 @@ fn test_generic_types_and_lifetimes() {
 }
 
 #[test]
-fn macro_proboes() {
+fn macro_probes() {
     let t = trybuild::TestCases::new();
     t.compile_fail("tests/macro_probes/generator_on_async_fn.rs");
     t.compile_fail("tests/macro_probes/generator_on_const_fn.rs");
     t.compile_fail("tests/macro_probes/generator_on_extern_fn.rs");
     t.compile_fail("tests/macro_probes/generator_on_unsafe_fn.rs");
+    t.compile_fail("tests/macro_probes/elided_yield_lifetime.rs");
 }

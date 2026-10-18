@@ -1,0 +1,5 @@
+error: Elided lifetimes not supported on yield type. Please bind this reference to a lifetime on the function.
+ --> tests/macro_probes/elided_yield_lifetime.rs:5:26
+  |
+5 | #[generator(yield_type = &str)]
+  |                          ^^^^

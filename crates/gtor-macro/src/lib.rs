@@ -9,6 +9,7 @@
 use proc_macro::TokenStream;
 use proc_macro2::{Ident, Span};
 use quote::quote;
+use syn::spanned::Spanned;
 use syn::{
     parse_macro_input,
     visit_mut::{self, VisitMut},
@@ -180,13 +181,15 @@ enum MyReturnType {
 }
 
 fn expand_generator(function: &mut ItemFn, yield_type: Type) -> syn::Result<proc_macro2::TokenStream> {
-    /*
-           pub constness: Option<Token![const]>,
-           pub asyncness: Option<Token![async]>,
-           pub safety: Safety,
-           pub abi: Option<Abi>,
+    if let Type::Reference(type_ref) = &yield_type {
+        if type_ref.lifetime.is_none() {
+            return Err(syn::Error::new(
+                yield_type.span(),
+                "Elided lifetimes not supported on yield type. Please bind this reference to a lifetime on the function.",
+            ));
+        }
+    }
 
-    */
     if let Some(x) = function.sig.constness {
         return Err(syn::Error::new(
             x.span,
