@@ -1,0 +1,5 @@
+error: Modifier `async` not allowed for generator functions.
+ --> tests/macro_probes/generator_on_async_fn.rs:4:1
+  |
+4 | async fn async_count_to_7() {
+  | ^^^^^

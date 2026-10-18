@@ -1,0 +1,5 @@
+error: Modifier `unsafe` not allowed for generator functions.
+ --> tests/macro_probes/generator_on_unsafe_fn.rs:4:1
+  |
+4 | unsafe fn async_count_to_7() {
+  | ^^^^^^
