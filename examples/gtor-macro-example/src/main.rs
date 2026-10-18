@@ -89,8 +89,8 @@ impl Person {
     /// Without this Rust would complain in some cases that the function violates lifetimes of the
     /// passed arguments. Note that there are a few cases where Rust implicitly attaches lifetimes
     /// to the future, but this is not always the case.
-    #[generator(yield_type = &Person)]
-    fn friends<'a>(&self, prefix: &'a str) -> &str {
+    #[generator(yield_type = &'a Person)]
+    fn friends<'a>(&'a self, prefix: &'a str) -> &'a str {
         for f in &self.friends {
             if f.name.starts_with(prefix) {
                 yield_value!(&f);

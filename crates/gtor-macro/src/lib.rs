@@ -9,12 +9,10 @@
 use proc_macro::TokenStream;
 use proc_macro2::{Ident, Span};
 use quote::quote;
-use std::collections::BTreeSet;
 use syn::{
     parse_macro_input,
-    visit::{self, Visit},
     visit_mut::{self, VisitMut},
-    Expr, GenericParam, ItemFn, Lifetime, ReturnType, Stmt, StmtMacro, Token, Type, TypeReference,
+    Expr, GenericParam, ItemFn, ReturnType, Safety, Stmt, StmtMacro, Token, Type,
 };
 
 /// Marks a function as a [`gtor`](../gtor/index.html) generator.
@@ -23,6 +21,57 @@ use syn::{
 /// of running its body directly. Inside the body, `yield_value!(expr)` may be used to suspend the
 /// generator and hand `expr` back to the caller; it is rewritten into
 /// `ctx.yield_value(expr).await`, where `ctx` is a `GeneratorContext` passed into the body.
+///
+/// # Using Generic Types and Lifetimes
+///
+/// The user must *explicitly* declare all generic types and lifetimes that are captured by the
+/// generator. Elided captured lifetimes and `impl Trait` parameters won't work (for the time
+/// being). This is a limitation that might be lifted in a future version of this macro.
+///
+/// The reason for this is that the macro must declare all generic types and lifetime parameters
+/// that the resulting `Future` uses. Consider the following generator:
+///
+/// ```
+/// # use gtor::generator;
+/// # use std::pin::pin;
+/// #
+/// #[generator(yield_type = String)]
+/// fn every_other<'a, I>(input: I, name: &'a str) where I: Iterator<Item=usize> {
+///     for (i, val) in input.enumerate() {
+///         if i % 2 == 1 {
+///             continue;
+///         }
+///         yield_value!(format!("{val} for {name}"));
+///     }
+/// }
+/// ```
+///
+/// Since both `input` and `name` are captured by the generator the resulting `Future` must be
+/// declared as `impl Future<Output=()> + use <'a, I>`. The macro currently achieves this by adding
+/// all declared generics in the function signature to the `use <...>` expression.
+///
+/// This means that ergonomic features like elided lifetimes and `impl Future` in the argument list
+/// won't work with this macro.
+///
+/// ```compile_fail
+/// # use gtor::generator;
+/// # use std::pin::pin;
+/// #
+/// #[generator(yield_type = String)]
+/// fn every_other(input: impl Iterator<Item=usize>, name: &str) {
+///     for (i, val) in input.enumerate() {
+///         if i % 2 == 1 {
+///             continue;
+///         }
+///         yield_value!(format!("{val} for {name}"));
+///     }
+/// }
+/// ```
+///
+/// So the above example does not work for two reason:
+///
+/// - The type of `input` is not in the `use <...>` list.
+/// - The lifetime of `name` is not in the `use <...>` list.
 ///
 /// # Attributes
 ///
@@ -131,6 +180,43 @@ enum MyReturnType {
 }
 
 fn expand_generator(function: &mut ItemFn, yield_type: Type) -> syn::Result<proc_macro2::TokenStream> {
+    /*
+           pub constness: Option<Token![const]>,
+           pub asyncness: Option<Token![async]>,
+           pub safety: Safety,
+           pub abi: Option<Abi>,
+
+    */
+    if let Some(x) = function.sig.constness {
+        return Err(syn::Error::new(
+            x.span,
+            "Modifier `const` not allowed for generator functions.",
+        ));
+    }
+    if let Some(x) = function.sig.asyncness {
+        return Err(syn::Error::new(
+            x.span,
+            "Modifier `async` not allowed for generator functions.",
+        ));
+    }
+    match function.sig.safety {
+        Safety::Safe(_) => {}
+        Safety::Default => {}
+        Safety::Unsafe(x) => {
+            return Err(syn::Error::new(
+                x.span,
+                "Modifier `unsafe` not allowed for generator functions.",
+            ));
+        }
+    }
+
+    if let Some(x) = &function.sig.abi {
+        return Err(syn::Error::new(
+            x.extern_token.span,
+            "Modifier `extern` not allowed for generator functions.",
+        ));
+    }
+
     let body = &mut function.block;
 
     // Rewrite:
@@ -175,34 +261,24 @@ fn expand_generator(function: &mut ItemFn, yield_type: Type) -> syn::Result<proc
     //   - i.e. a generator that has a final result
     // - `!`: Generator<impl Future<Output = Never, Y>
     //   - i.e. an infinite generator
-
     let attrs = &function.attrs;
     let vis = &function.vis;
     let name = &function.sig.ident;
     let generics = &function.sig.generics;
     let inputs = &function.sig.inputs;
 
-    // Collect all the input lifetimes...
-    let mut lifetime_collector = LifetimeCollector::default();
-    lifetime_collector.visit_item_fn(function);
-
-    // ... and generate a `+ use < '_, 'a, >` to append to the future
-    let mut use_generics = quote! {};
-    for ident in lifetime_collector.lifetimes {
-        let entry = Lifetime {
-            apostrophe: Span::call_site(),
-            ident,
-        };
-        use_generics = quote! { #use_generics #entry, };
-    }
-
+    // ... and generate a `+ use < '_, 'a, >` to append all explicit lifetimes to the future
     // ... and also add all generic types (e.g. `T, U, X`)
+    let mut use_generics = quote! {};
     for param in function.sig.generics.params.iter() {
-        let &GenericParam::Type(ty) = &param else {
-            continue;
-        };
-        let ident = &ty.ident;
-        use_generics = quote! { #use_generics #ident, }
+        match &param {
+            GenericParam::Lifetime(lt) => use_generics = quote! { #use_generics #lt, },
+            GenericParam::Type(ty) => {
+                let ident = &ty.ident;
+                use_generics = quote! { #use_generics #ident, }
+            }
+            GenericParam::Const(_) => continue,
+        }
     }
 
     let where_clause = &function.sig.generics.where_clause;
@@ -275,29 +351,5 @@ impl VisitMut for YieldRewriter<'_> {
         }
 
         visit_mut::visit_stmt_mut(self, stmt);
-    }
-}
-
-#[derive(Default)]
-struct LifetimeCollector {
-    lifetimes: BTreeSet<Ident>,
-}
-
-impl<'ast> Visit<'ast> for LifetimeCollector {
-    fn visit_lifetime(&mut self, lifetime: &'ast Lifetime) {
-        self.lifetimes.insert(lifetime.ident.clone());
-        visit::visit_lifetime(self, lifetime);
-    }
-
-    fn visit_type_reference(&mut self, reference: &'ast TypeReference) {
-        self.lifetimes.insert(
-            reference
-                .lifetime
-                .as_ref()
-                .map(|lt| lt.ident.clone())
-                .unwrap_or_else(|| Ident::new("_", Span::call_site())),
-        );
-
-        visit::visit_type_reference(self, reference);
     }
 }
