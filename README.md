@@ -34,6 +34,7 @@ fn main() {
 - [Installing](#installing)
 - [Example](#example)
 - [Using](#using)
+  - [Choosing a pin and an item type](#choosing-a-pin-and-an-item-type)
   - [Finite generators](#finite-generators)
   - [Generators with a return value](#generators-with-a-return-value)
   - [Infinite generators](#infinite-generators)
@@ -85,10 +86,41 @@ fn main() {
 A more complete tour of the different shapes of generators lives in [`examples/gtor-macro-example`](examples/gtor-macro-example). You can run it with:
 
 ```console
-$ cargo run -p generator-macro-example
+$ cargo run -p gtor-macro-example
 ```
 
 ## Using
+
+### Choosing a pin and an item type
+
+Pass the inputs once when you call the generator function. They can affect which values are yielded, but the `yield_type` and the function's return type determine what you get when you advance the pinned generator:
+
+| With `yield_type = Y`     | How to advance           | What you get                                                                |
+|---------------------------|--------------------------|-----------------------------------------------------------------------------|
+| No return type or `-> ()` | `for` or `.next()`       | Items of type `Y`                                                           |
+| `-> R` (a final result)   | `for` or `.next()`       | Items of type `GeneratorItem<Y, R>`: a `Yield` per value, then one `Return` |
+| `-> !`                    | `.as_mut().next_value()` | A `Y` on each call, with no final result                                    |
+
+Pinning keeps the generator's future in place between calls. Use `pin!` to iterate locally without allocating a box. Use `Box::pin` if you want to move the pinned handle out of the current scope, for example to return an iterator. Boxing a generator does not extend the lifetimes of inputs it borrows.
+
+```rust
+use gtor::generator;
+
+#[generator(yield_type = usize)]
+fn multiples(step: usize) {
+    for n in 1..=3 {
+        yield_value!(n * step);
+    }
+}
+
+fn first_three(step: usize) -> impl Iterator<Item = usize> {
+    Box::pin(multiples(step))
+}
+
+fn main() {
+    assert_eq!(first_three(4).collect::<Vec<_>>(), [4, 8, 12]);
+}
+```
 
 ### Finite generators
 
@@ -147,7 +179,7 @@ fn main() {
 
 ### Infinite generators
 
-A generator declared `-> !` never completes. Since `Iterator::next()` implies the stream ends at some point, this kind of generator does not implement `Iterator`. Instead, poll it explicitly with `Generator::next_value()`, which returns the next yielded value directly:
+A generator declared `-> !` never completes. In `gtor`, this kind of generator does not implement `Iterator`. Instead, poll it explicitly with `Generator::next_value()`, which returns the next yielded value directly:
 
 ```rust
 use gtor::generator;
@@ -240,10 +272,7 @@ fn main() {
 - A `#[generator]`-annotated function is rewritten by the `gtor-macro` attribute macro into an ordinary function that returns a `Generator`.
 - The function body becomes an async block: each `yield_value!(x)` is rewritten into `ctx.yield_value(x).await`, where `ctx` is a `GeneratorContext` passed into the body.
 - A `Generator` is a [`Future`](https://doc.rust-lang.org/stable/std/future/trait.Future.html) under the hood, so driving a generator is just polling that future. No separate stack is allocated or saved for the generator's state.
-- Depending on the declared return type, the generator implements one of:
-  - `Iterator<Item = Y>` — for a `()` (or no) return type,
-  - `Iterator<Item = GeneratorItem<Y, R>>` — for a concrete return type `R`,
-  - no `Iterator` impl — for `!`, where you drive it with `next_value()` instead.
+- The declared return type determines [how to advance the pinned generator](#choosing-a-pin-and-an-item-type).
 
 ## MSRV
 
